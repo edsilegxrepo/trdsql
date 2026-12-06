@@ -7,7 +7,7 @@ BUILD_LIB   := ../../private/devops/build_tasks/lib
 BUILD_FLAGS ?=
 
 # Test and build customization overrides (e.g. make test TEST_RUN=TestCSV TEST_FLAGS=-v)
-CGO_ENABLED ?= 0
+CGO_ENABLED ?= 1
 TEST_PKGS   ?= ./...
 TEST_RUN    ?=
 TEST_FLAGS  ?=
@@ -18,8 +18,18 @@ GO_TEST_ARGS = -count=1 $(GO_TEST_RUN) $(TEST_FLAGS)
 
 ifeq ($(OS),Windows_NT)
 	SHELL := bash
+	ZIG_TARGET ?= x86_64-windows-gnu
 else
 	SHELL := /bin/bash
+	ZIG_TARGET ?= x86_64-linux-gnu.2.28
+endif
+
+ifeq ($(CGO_ENABLED),1)
+	CGO_ENV := CGO_ENABLED=1 CC="zig cc -target $(ZIG_TARGET)" CXX="zig c++ -target $(ZIG_TARGET)"
+	WSL_CGO_ENV := CGO_ENABLED=1 CC="zig cc" CXX="zig c++"
+else
+	CGO_ENV := CGO_ENABLED=0
+	WSL_CGO_ENV := CGO_ENABLED=0
 endif
 
 .DEFAULT_GOAL := help
@@ -64,16 +74,16 @@ check: lint test
 
 # Install binary into GOPATH/bin
 install:
-	@CGO_ENABLED=$(CGO_ENABLED) go install -tags $(TAGS) ./cmd/trdsql
+	@$(CGO_ENV) go install -tags $(TAGS) ./cmd/trdsql
 
 test: test-unit
 
-# Run unit tests (defaults to CGO_ENABLED=0 matching build.json)
+# Run unit tests (defaults to CGO_ENABLED=1 with zig cc matching build.json)
 test-unit:
 	@echo "[+] Running Go unit tests (CGO_ENABLED=$(CGO_ENABLED))"
-	@CGO_ENABLED=$(CGO_ENABLED) go test -tags $(TAGS) $(GO_TEST_ARGS) $(TEST_PKGS)
+	@$(CGO_ENV) go test -tags $(TAGS) $(GO_TEST_ARGS) $(TEST_PKGS)
 
-# Run fast Go tests in short mode
+# Run fast pure-Go unit tests in short mode
 test-short:
 	@echo "[+] Running fast Go unit tests (-short)"
 	@CGO_ENABLED=0 go test -short $(GO_TEST_ARGS) $(TEST_PKGS)
@@ -89,11 +99,11 @@ endif
 
 # Run Go unit tests on Linux (delegates to WSL on Windows; native on Linux)
 test-linux:
-	@echo "[+] Running Linux Go unit tests"
+	@echo "[+] Running Linux Go unit tests (CGO_ENABLED=$(CGO_ENABLED))"
 ifeq ($(OS),Windows_NT)
-	@source $(BUILD_LIB)/pkg_wsl.sh && run_in_wsl "$$(pwd)" env CGO_ENABLED=$(CGO_ENABLED) go test -tags $(TAGS) $(GO_TEST_ARGS) $(TEST_PKGS)
+	@source $(BUILD_LIB)/pkg_wsl.sh && run_in_wsl "$$(pwd)" env $(WSL_CGO_ENV) go test -tags $(TAGS) $(GO_TEST_ARGS) $(TEST_PKGS)
 else
-	@CGO_ENABLED=$(CGO_ENABLED) go test -tags $(TAGS) $(GO_TEST_ARGS) $(TEST_PKGS)
+	@$(WSL_CGO_ENV) go test -tags $(TAGS) $(GO_TEST_ARGS) $(TEST_PKGS)
 endif
 
 # Run Go test suite with coverage via build_go.sh
@@ -103,14 +113,14 @@ test-cover:
 # Generate coverage.out summary and coverage.html report
 test-coverage:
 	@echo "[+] Generating Go coverage profile and HTML report"
-	@CGO_ENABLED=$(CGO_ENABLED) go test -tags $(TAGS) -coverprofile=coverage.out $(GO_TEST_ARGS) $(TEST_PKGS)
+	@$(CGO_ENV) go test -tags $(TAGS) -coverprofile=coverage.out $(GO_TEST_ARGS) $(TEST_PKGS)
 	@go tool cover -func=coverage.out | tail -n 1
 	@go tool cover -html=coverage.out -o coverage.html
 
 # Run Go benchmarks with allocation metrics
 test-bench:
 	@echo "[+] Running Go benchmarks"
-	@CGO_ENABLED=$(CGO_ENABLED) go test -run=^$$ -bench=$(if $(TEST_RUN),$(TEST_RUN),.) -benchmem $(TEST_FLAGS) $(TEST_PKGS)
+	@$(CGO_ENV) go test -run=^$$ -bench=$(if $(TEST_RUN),$(TEST_RUN),.) -benchmem $(TEST_FLAGS) $(TEST_PKGS)
 
 help:
 	@printf "Build & Quality Targets (via build_go.sh):\n"
@@ -124,7 +134,7 @@ help:
 	@printf "  make check          Run lint + default test suite\n"
 	@printf "  make install        Install trdsql binary into GOPATH/bin\n"
 	@printf "  make help-build     Show full build_go.sh CLI reference\n\n"
-	@printf "Test Targets (overrides: CGO_ENABLED=0 TEST_PKGS=./... TEST_RUN= TEST_FLAGS=):\n"
+	@printf "Test Targets (overrides: CGO_ENABLED=1 TEST_PKGS=./... TEST_RUN= TEST_FLAGS=):\n"
 	@printf "  make test           Alias for test-unit\n"
 	@printf "  make test-unit      Run unit tests\n"
 	@printf "  make test-short     Run fast unit tests with -short\n"
