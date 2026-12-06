@@ -42,23 +42,23 @@ var (
 	ErrInvalidYAML = errors.New("invalid YAML")
 )
 
-// Importer is the interface import data into the database.
-// Importer parses sql query to decide which file to Import.
+// Importer is the interface for importing data into the database.
+// Importer parses SQL queries to decide which files to import.
 // Therefore, the reader does not receive it directly.
 type Importer interface {
 	Import(db *DB, query string) (string, error)
 	ImportContext(ctx context.Context, db *DB, query string) (string, error)
 }
 
-// ReadFormat represents a structure that satisfies the Importer.
+// ReadFormat implements the Importer interface.
 type ReadFormat struct {
 	*ReadOpts
 }
 
-// NewImporter returns trdsql default Importer.
-// The argument is an option of Functional Option Pattern.
+// NewImporter returns the default Importer.
+// The arguments are functional options.
 //
-// usage:
+// Usage:
 //
 //	trdsql.NewImporter(
 //		trdsql.InFormat(trdsql.CSV),
@@ -72,21 +72,21 @@ func NewImporter(options ...ReadOpt) *ReadFormat {
 	}
 }
 
-// DefaultDBType is default type.
+// DefaultDBType is the default column type.
 const DefaultDBType = "text"
 
-// Import is parses the SQL statement and imports one or more tables.
+// Import parses the SQL statement and imports one or more tables.
 // Import is called from Exec.
-// Return the rewritten SQL and error.
+// It returns the rewritten SQL and an error.
 // No error is returned if there is no table to import.
 func (i *ReadFormat) Import(db *DB, query string) (string, error) {
 	ctx := context.Background()
 	return i.ImportContext(ctx, db, query)
 }
 
-// ImportContext is parses the SQL statement and imports one or more tables.
+// ImportContext parses the SQL statement and imports one or more tables.
 // ImportContext is called from ExecContext.
-// Return the rewritten SQL and error.
+// It returns the rewritten SQL and an error.
 // No error is returned if there is no table to import.
 func (i *ReadFormat) ImportContext(ctx context.Context, db *DB, query string) (string, error) {
 	parsedQuery := SQLFields(query)
@@ -219,17 +219,17 @@ func isSQLKeyWords(str string) bool {
 	return false
 }
 
-// ImportFile is imports a file.
-// Return the quoted table name and error.
-// Do not import if file not found (no error).
+// ImportFile imports a file.
+// It returns the quoted table name and an error.
+// If the file is not found, it does not import and returns no error.
 // Wildcards can be passed as fileName.
 func ImportFile(db *DB, fileName string, readOpts *ReadOpts) (string, error) {
 	return ImportFileContext(context.Background(), db, fileName, readOpts)
 }
 
-// ImportFileContext is imports a file.
-// Return the quoted table name and error.
-// Do not import if file not found (no error).
+// ImportFileContext imports a file with context.
+// It returns the quoted table name and an error.
+// If the file is not found, it does not import and returns no error.
 // Wildcards can be passed as fileName.
 func ImportFileContext(ctx context.Context, db *DB, fileName string, readOpts *ReadOpts) (string, error) {
 	opts, fileName := GuessOpts(readOpts, fileName)
@@ -275,6 +275,10 @@ func ImportFileContext(ctx context.Context, db *DB, fileName string, readOpts *R
 		}
 		debug.Printf("EOF reached before argument number of rows")
 	}
+	columnTypes, err = applyColumnTypes(columnNames, columnTypes, opts.InTypes)
+	if err != nil {
+		return tableName, err
+	}
 	debug.Printf("Column Names: [%v]", strings.Join(columnNames, ","))
 	debug.Printf("Column Types: [%v]", strings.Join(columnTypes, ","))
 
@@ -306,7 +310,7 @@ func GuessOpts(readOpts *ReadOpts, fileName string) (*ReadOpts, string) {
 	return readOpts, fileName
 }
 
-// guessFormat is guess format from the file name extension.
+// guessFormat guesses the format from the file name extension.
 // Format extensions are searched recursively to remove
 // compression extensions such as .gz.
 func guessFormat(fileName string) Format {
@@ -372,6 +376,21 @@ func uncompressedReader(reader io.Reader) io.ReadCloser {
 	return r
 }
 
+type multiCloser struct {
+	io.Reader
+	closers []io.Closer
+}
+
+func (m *multiCloser) Close() error {
+	var firstErr error
+	for _, c := range m.closers {
+		if err := c.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 // singleFileOpen opens one file. Also interpret stdin.
 func singleFileOpen(fileName string) (io.ReadCloser, error) {
 	if len(fileName) == 0 || fileName == "-" || strings.ToLower(fileName) == "stdin" {
@@ -382,7 +401,11 @@ func singleFileOpen(fileName string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	return uncompressedReader(file), nil
+	rc := uncompressedReader(file)
+	return &multiCloser{
+		Reader:  rc,
+		closers: []io.Closer{rc, file},
+	}, nil
 }
 
 // globFileOpen expands the file path,
@@ -415,21 +438,23 @@ func globFileOpen(globName string) (*io.PipeReader, error) {
 
 // copyFileOpen opens the file and copies it to the writer.
 func copyFileOpen(writer io.Writer, fileName string) error {
-	debug.Printf("Open: [%s]", fileName)
+	debug.Printf("Open: [%q]", fileName)
 	file, err := os.Open(filepath.Clean(fileName))
 	if err != nil {
 		return err
 	}
-	r := uncompressedReader(file)
+	rc := uncompressedReader(file)
+	defer func() {
+		_ = rc.Close()
+		_ = file.Close()
+	}()
+	r := stripUTF8BOM(rc)
 
 	if _, err := io.Copy(writer, r); err != nil {
 		return err
 	}
 	// For if the file does not have a line break before EOF.
 	if _, err := writer.Write([]byte("\n")); err != nil {
-		return err
-	}
-	if err := file.Close(); err != nil {
 		return err
 	}
 	debug.Printf("Close: [%s]", fileName)

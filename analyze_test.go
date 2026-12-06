@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -110,6 +111,26 @@ func TestAnalyze(t *testing.T) {
 	}
 }
 
+func TestAnalyze_DetailIncludesImportExamples(t *testing.T) {
+	var out bytes.Buffer
+	opts := &AnalyzeOpts{
+		Command:   AppName,
+		Quote:     "\\`",
+		Detail:    true,
+		OutStream: &out,
+	}
+	if err := Analyze(filepath.Join(dataDir, "test.csv"), opts, NewReadOpts()); err != nil {
+		t.Fatalf("Analyze error: %v", err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "CREATE TABLE new_table AS SELECT") {
+		t.Errorf("expected CREATE TABLE AS example in output:\n%s", got)
+	}
+	if !strings.Contains(got, "INSERT INTO target_table") {
+		t.Errorf("expected INSERT INTO example in output:\n%s", got)
+	}
+}
+
 func Test_examples(t *testing.T) {
 	type args struct {
 		tableName string
@@ -142,6 +163,17 @@ func Test_examples(t *testing.T) {
 				t.Errorf("examples() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func Test_importExamples(t *testing.T) {
+	got := importExamples("test", []string{"id", "name"})
+	want := []string{
+		"CREATE TABLE new_table AS SELECT id, name FROM test",
+		"INSERT INTO target_table (id, name) SELECT id, name FROM test",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("importExamples() = %v, want %v", got, want)
 	}
 }
 

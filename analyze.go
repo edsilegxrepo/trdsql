@@ -15,11 +15,11 @@ import (
 
 // AnalyzeOpts represents the options for the operation of Analyze.
 type AnalyzeOpts struct {
-	// Command is string of the execution command.
+	// Command is the command line used for execution.
 	Command string
-	// Quote is the quote character(s) that varies depending on the sql driver.
+	// Quote is the quote character(s) that varies by SQL driver.
 	Quote string
-	// Detail is outputs detailed information.
+	// Detail indicates whether to output detailed information.
 	Detail bool
 	// OutStream is the output destination.
 	OutStream io.Writer
@@ -33,7 +33,7 @@ var (
 	colorNotes    = gchalk.Magenta
 )
 
-// NewAnalyzeOpts returns AnalyzeOpts.
+// NewAnalyzeOpts returns a default AnalyzeOpts.
 func NewAnalyzeOpts() *AnalyzeOpts {
 	return &AnalyzeOpts{
 		Command:   AppName,
@@ -77,6 +77,10 @@ func Analyze(fileName string, opts *AnalyzeOpts, readOpts *ReadOpts) error {
 	if err != nil {
 		return err
 	}
+	columnTypes, err = applyColumnTypes(columnNames, columnTypes, rOpts.InTypes)
+	if err != nil {
+		return err
+	}
 
 	results := getResults(reader, len(names))
 
@@ -88,10 +92,14 @@ func Analyze(fileName string, opts *AnalyzeOpts, readOpts *ReadOpts) error {
 		}
 
 		_, _ = fmt.Fprintln(w, colorCaption("\nData types:"))
-		typeTableRender(w, names, columnTypes)
+		if err := typeTableRender(w, names, columnTypes); err != nil {
+			return err
+		}
 
 		_, _ = fmt.Fprintln(w, colorCaption("\nData samples:"))
-		sampleTableRender(w, names, results)
+		if err := sampleTableRender(w, names, results); err != nil {
+			return err
+		}
 
 		_, _ = fmt.Fprintln(w, colorCaption("\nExamples:"))
 	}
@@ -103,19 +111,27 @@ func Analyze(fileName string, opts *AnalyzeOpts, readOpts *ReadOpts) error {
 	for _, query := range queries {
 		_, _ = fmt.Fprintf(w, "%s %s\n", opts.Command, `"`+query+`"`)
 	}
+	if opts.Detail {
+		_, _ = fmt.Fprintln(w, colorCaption("\nImport examples:"))
+		for _, query := range importExamples(tableName, names) {
+			_, _ = fmt.Fprintf(w, "%s %s\n", opts.Command, `"`+query+`"`)
+		}
+	}
 	return nil
 }
 
-func typeTableRender(w io.Writer, names, columnTypes []string) {
+func typeTableRender(w io.Writer, names, columnTypes []string) error {
 	typeTable := tablewriter.NewTable(w, tablewriter.WithHeaderAutoFormat(tw.Off))
 	typeTable.Header("column name", "type")
 	for i := range names {
-		_ = typeTable.Append(names[i], columnTypes[i])
+		if err := typeTable.Append(names[i], columnTypes[i]); err != nil {
+			return err
+		}
 	}
-	_ = typeTable.Render()
+	return typeTable.Render()
 }
 
-func sampleTableRender(w io.Writer, names []string, results [][]string) {
+func sampleTableRender(w io.Writer, names []string, results [][]string) error {
 	sampleTable := tablewriter.NewTable(w, tablewriter.WithHeaderAutoFormat(tw.Off))
 
 	headerArgs := make([]any, len(names))
@@ -124,14 +140,20 @@ func sampleTableRender(w io.Writer, names []string, results [][]string) {
 	}
 	sampleTable.Header(headerArgs...)
 
+	rowArgs := make([]any, len(names))
 	for _, row := range results {
-		rowArgs := make([]any, len(row))
-		for i, r := range row {
-			rowArgs[i] = r
+		for i := range rowArgs {
+			if i < len(row) {
+				rowArgs[i] = row[i]
+			} else {
+				rowArgs[i] = ""
+			}
 		}
-		_ = sampleTable.Append(rowArgs...)
+		if err := sampleTable.Append(rowArgs...); err != nil {
+			return err
+		}
 	}
-	_ = sampleTable.Render()
+	return sampleTable.Render()
 }
 
 func additionalAdvice(w io.Writer, rOpts *ReadOpts, name, value string) {
@@ -217,4 +239,14 @@ func examples(tableName string, names, results []string) []string {
 		fmt.Sprintf("SELECT %s FROM %s ORDER BY %s LIMIT 10", strings.Join(names, ", "), tableName, names[0]),
 	}
 	return queries
+}
+
+func importExamples(tableName string, names []string) []string {
+	cols := strings.Join(names, ", ")
+	return []string{
+		// #nosec G201
+		fmt.Sprintf("CREATE TABLE new_table AS SELECT %s FROM %s", cols, tableName),
+		// #nosec G201
+		fmt.Sprintf("INSERT INTO target_table (%s) SELECT %s FROM %s", cols, cols, tableName),
+	}
 }

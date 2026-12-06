@@ -24,7 +24,7 @@ import (
 // TableQuery is a query to use instead of TABLE.
 const TableQuery = "SELECT * FROM"
 
-// Cli wraps stdout and error output specification.
+// Cli wraps stdout and stderr output destinations.
 type Cli struct {
 	// OutStream is the output destination.
 	OutStream io.Writer
@@ -36,21 +36,21 @@ type Cli struct {
 // Debug represents a flag for detailed output.
 var Debug bool
 
-// The nilString structure represents a string
+// nilString represents a string
 // that distinguishes between empty strings and nil.
 type nilString struct {
 	str   string
 	valid bool
 }
 
-// String returns a string.
-// nilString fills the flag#value interface.
+// String returns the stored string.
+// nilString implements the flag.Value interface.
 func (v *nilString) String() string {
 	return v.str
 }
 
-// Set sets the string with the valid flag set to true.
-// nilString fills the flag#value interface.
+// Set sets the stored string and marks it as valid.
+// nilString implements the flag.Value interface.
 func (v *nilString) Set(s string) error {
 	v.str = s
 	v.valid = true
@@ -58,7 +58,7 @@ func (v *nilString) Set(s string) error {
 }
 
 // Run executes the main routine.
-// The return value is the exit code.
+// It returns the exit code.
 //
 //nolint:gocyclo
 func (cli Cli) Run(args []string) int {
@@ -85,6 +85,7 @@ func (cli Cli) Run(args []string) int {
 		inLimitRead int
 		inNull      nilString
 		inRowNumber bool
+		inTypes     string
 
 		outFlag         outputFlag
 		outFile         string
@@ -127,6 +128,7 @@ func (cli Cli) Run(args []string) int {
 	flags.StringVar(&inJQuery, "ijq", "", "jq expression string for input(JSON/JSONL only).")
 	flags.Var(&inNull, "inull", "value(string) to convert to null on input.")
 	flags.BoolVar(&inRowNumber, "inum", false, "add row number column.")
+	flags.StringVar(&inTypes, "itype", "", "column types override (e.g. col1:int,col2:real).")
 
 	flags.BoolVar(&inFlag.CSV, "icsv", false, "CSV format for input.")
 	flags.BoolVar(&inFlag.LTSV, "iltsv", false, "LTSV format for input.")
@@ -135,6 +137,7 @@ func (cli Cli) Run(args []string) int {
 	flags.BoolVar(&inFlag.TBLN, "itbln", false, "TBLN format for input.")
 	flags.BoolVar(&inFlag.WIDTH, "iwidth", false, "width specification format for input.")
 	flags.BoolVar(&inFlag.TEXT, "itext", false, "text format for input.")
+	flags.BoolVar(&inFlag.LOGFMT, "ilogfmt", false, "logfmt format for input.")
 
 	flags.StringVar(&outFile, "out", "", "output file name.")
 	flags.BoolVar(&outWithoutGuess, "out-without-guess", false, "output without guessing (when using -out).")
@@ -179,7 +182,7 @@ func (cli Cli) Run(args []string) int {
 	cfgFile := configOpen(config)
 	cfg, err := loadConfig(cfgFile)
 	if err != nil && config != "" {
-		log.Printf("ERROR: [%s]%s", config, err)
+		log.Printf("ERROR: [%q] %q", config, err.Error())
 		return 1
 	}
 
@@ -190,7 +193,17 @@ func (cli Cli) Run(args []string) int {
 
 	driver, dsn := getDB(cfg, cDB, cDriver, cDSN)
 
+	if usage {
+		Usage(flags)
+		return 2 //nolint:mnd
+	}
+
 	if analyze != "" || onlySQL != "" {
+		columnTypes, err := trdsql.ParseColumnTypes(inTypes)
+		if err != nil {
+			log.Printf("ERROR: %s", err)
+			return 1
+		}
 		opts := trdsql.NewAnalyzeOpts()
 		opts.OutStream = cli.OutStream
 		opts = quoteOpts(opts, driver)
@@ -209,6 +222,7 @@ func (cli Cli) Run(args []string) int {
 			trdsql.InSkip(inSkip),
 			trdsql.InPreRead(inPreRead),
 			trdsql.InJQ(inJQuery),
+			trdsql.InColumnTypes(columnTypes),
 		)
 		if err = trdsql.Analyze(analyze, opts, readOpts); err != nil {
 			log.Printf("ERROR: %s", err)
@@ -224,9 +238,15 @@ func (cli Cli) Run(args []string) int {
 		return 1
 	}
 
-	if usage || (len(query) == 0) {
+	if len(query) == 0 {
 		Usage(flags)
 		return 2 //nolint:mnd
+	}
+
+	columnTypes, err := trdsql.ParseColumnTypes(inTypes)
+	if err != nil {
+		log.Printf("ERROR: %s", err)
+		return 1
 	}
 
 	preRead := inPreRead
@@ -253,6 +273,7 @@ func (cli Cli) Run(args []string) int {
 		trdsql.InNeedNULL(inNull.valid),
 		trdsql.InNULL(inNull.str),
 		trdsql.InRowNumber(inRowNumber),
+		trdsql.InColumnTypes(columnTypes),
 	)
 
 	writer := cli.OutStream
@@ -324,7 +345,7 @@ func (cli Cli) Run(args []string) int {
 	return 0
 }
 
-// Usage is outputs usage information.
+// Usage outputs usage information.
 func Usage(flags *flag.FlagSet) {
 	bold := gchalk.Bold
 	_, _ = fmt.Fprintf(flags.Output(), "%s - Execute SQL queries on CSV, LTSV, JSON, YAML and TBLN.\n\n", trdsql.AppName)
@@ -500,16 +521,17 @@ func quotedArg(arg string) string {
 
 // inputFlag represents the format of the input.
 type inputFlag struct {
-	CSV   bool
-	LTSV  bool
-	JSON  bool
-	YAML  bool
-	TBLN  bool
-	WIDTH bool
-	TEXT  bool
+	CSV    bool
+	LTSV   bool
+	JSON   bool
+	YAML   bool
+	TBLN   bool
+	WIDTH  bool
+	TEXT   bool
+	LOGFMT bool
 }
 
-// inputFormat returns format from flag.
+// inputFormat returns the input format selected by flags.
 func inputFormat(i inputFlag) trdsql.Format {
 	switch {
 	case i.CSV:
@@ -526,6 +548,8 @@ func inputFormat(i inputFlag) trdsql.Format {
 		return trdsql.WIDTH
 	case i.TEXT:
 		return trdsql.TEXT
+	case i.LOGFMT:
+		return trdsql.LOGFMT
 	default:
 		return trdsql.GUESS
 	}
@@ -533,7 +557,7 @@ func inputFormat(i inputFlag) trdsql.Format {
 
 func isInFormat(name string) bool {
 	switch name {
-	case "ig", "icsv", "iltsv", "ijson", "iyaml", "itbln", "iwidth", "itext":
+	case "ig", "icsv", "iltsv", "ijson", "iyaml", "itbln", "iwidth", "itext", "ilogfmt":
 		return true
 	}
 	return false
@@ -554,7 +578,7 @@ type outputFlag struct {
 	TSV   bool
 }
 
-// outFormat returns format from flag.
+// outputFormat returns the output format selected by flags.
 func outputFormat(o outputFlag) trdsql.Format {
 	switch {
 	case o.LTSV:

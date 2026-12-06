@@ -5,13 +5,14 @@ import (
 	"io"
 )
 
-// BufferImporter a structure that includes tableName and Reader.
+// BufferImporter includes tableName and Reader.
 type BufferImporter struct {
 	Reader
 	tableName string
+	inTypes   map[string]string
 }
 
-// NewBufferImporter returns trdsql BufferImporter.
+// NewBufferImporter returns a BufferImporter.
 func NewBufferImporter(tableName string, r io.Reader, options ...ReadOpt) (*BufferImporter, error) {
 	readOpts := NewReadOpts(options...)
 	readOpts.realFormat = readOpts.InFormat
@@ -22,22 +23,27 @@ func NewBufferImporter(tableName string, r io.Reader, options ...ReadOpt) (*Buff
 	return &BufferImporter{
 		tableName: tableName,
 		Reader:    reader,
+		inTypes:   readOpts.InTypes,
 	}, nil
 }
 
-// Import is a method to import from Reader in BufferImporter.
+// Import imports data from Reader in BufferImporter.
 func (i *BufferImporter) Import(db *DB, query string) (string, error) {
 	ctx := context.Background()
 	return i.ImportContext(ctx, db, query)
 }
 
-// ImportContext is a method to import from Reader in BufferImporter.
+// ImportContext imports data from Reader in BufferImporter with context.
 func (i *BufferImporter) ImportContext(ctx context.Context, db *DB, query string) (string, error) {
 	names, err := i.Names()
 	if err != nil {
 		return query, err
 	}
 	types, err := i.Types()
+	if err != nil {
+		return query, err
+	}
+	types, err = applyColumnTypes(names, types, i.inTypes)
 	if err != nil {
 		return query, err
 	}

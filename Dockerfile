@@ -1,4 +1,4 @@
-FROM golang:1.18-alpine as build-dev
+FROM golang:1.26-alpine AS build-dev
 
 RUN set -ex; \
 	# build dependencies
@@ -21,6 +21,7 @@ RUN set -ex; \
 	apk del .build-deps
 
 FROM alpine:latest
+RUN adduser -D -u 10001 non-root
 COPY --from=build-dev /usr/local/bin/trdsql /usr/local/bin/trdsql
 
 USER non-root

@@ -37,18 +37,17 @@ func configOpen(config string) io.Reader {
 	default:
 		fileName = filepath.Join(os.Getenv("HOME"), ".config", trdsql.AppName, "config.json")
 	}
+	// #nosec G304 G703 -- User-specified (-config) or standard OS config file path.
 	cfg, err := os.Open(filepath.Clean(fileName))
 	if err != nil {
 		if Debug {
-			safeErr := strings.ReplaceAll(err.Error(), "\n", "")
-			safeErr = strings.ReplaceAll(safeErr, "\r", "")
+			safeErr := strings.ReplaceAll(strings.ReplaceAll(err.Error(), "\n", ""), "\r", "")
 			log.Printf("configOpen: %q", safeErr)
 		}
 		return nil
 	}
 	if Debug {
-		safeFileName := strings.ReplaceAll(fileName, "\n", "")
-		safeFileName = strings.ReplaceAll(safeFileName, "\r", "")
+		safeFileName := strings.ReplaceAll(strings.ReplaceAll(fileName, "\n", ""), "\r", "")
 		log.Printf("config found: %q", safeFileName)
 	}
 	return cfg

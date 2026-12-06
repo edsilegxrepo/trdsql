@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/noborus/trdsql"
@@ -754,4 +755,41 @@ func Test_guessCompression(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCli_Run_InTypes(t *testing.T) {
+	t.Run("invalid type returns 1", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		cli := Cli{OutStream: &out, ErrStream: &errBuf}
+		code := cli.Run([]string{"trdsql", "-itype", "bad;drop", "SELECT 1"})
+		if code != 1 {
+			t.Errorf("expected exit code 1 for invalid -itype, got %d", code)
+		}
+	})
+
+	t.Run("help ignores invalid -itype", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		cli := Cli{OutStream: &out, ErrStream: &errBuf}
+		code := cli.Run([]string{"trdsql", "-itype", "bad;drop", "-help"})
+		if code != 2 {
+			t.Errorf("expected exit code 2 for -help, got %d", code)
+		}
+	})
+
+	t.Run("bom csv with -itype and -oat", func(t *testing.T) {
+		tmpFile := filepath.Join(t.TempDir(), "bom.csv")
+		if err := os.WriteFile(tmpFile, []byte("\xef\xbb\xbfitem,price\nApple,100\nOrange,20\n"), 0o600); err != nil {
+			t.Fatalf("WriteFile error: %v", err)
+		}
+		var out, errBuf bytes.Buffer
+		cli := Cli{OutStream: &out, ErrStream: &errBuf}
+		code := cli.Run([]string{"trdsql", "-ih", "-itype", "price:int", "-oat", "SELECT item, price FROM " + tmpFile + " ORDER BY price"})
+		if code != 0 {
+			t.Fatalf("expected exit code 0, got %d (stderr: %s)", code, errBuf.String())
+		}
+		got := out.String()
+		if !strings.Contains(got, "| Orange |    20 |") || !strings.Contains(got, "| Apple  |   100 |") {
+			t.Errorf("expected right-aligned numeric rows ordered numerically, got:\n%s", got)
+		}
+	})
 }

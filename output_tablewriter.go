@@ -12,7 +12,7 @@ type TWWriter struct {
 	writeOpts *WriteOpts
 	writer    *tablewriter.Table
 	outNULL   string
-	results   []string
+	results   []any
 	needNULL  bool
 	markdown  bool
 }
@@ -27,7 +27,7 @@ func NewTWWriter(writeOpts *WriteOpts, markdown bool) *TWWriter {
 	return w
 }
 
-// PreWrite is preparation.
+// PreWrite initializes the table writer.
 func (w *TWWriter) PreWrite(columns, types []string) error {
 	var opts []tablewriter.Option
 	opts = append(opts, tablewriter.WithHeaderAutoFormat(tw.Off))
@@ -38,10 +38,9 @@ func (w *TWWriter) PreWrite(columns, types []string) error {
 		opts = append(opts, tablewriter.WithRowAutoWrap(tw.WrapNone))
 	}
 
-	aligns := make([]tw.Align, len(types))
-	for i, t := range types {
-		t = strings.ToLower(t)
-		if strings.Contains(t, "int") || strings.Contains(t, "float") || strings.Contains(t, "numeric") || strings.Contains(t, "decimal") || strings.Contains(t, "double") || strings.Contains(t, "real") {
+	aligns := make([]tw.Align, len(columns))
+	for i := range columns {
+		if i < len(types) && isNumericType(types[i]) {
 			aligns[i] = tw.AlignRight
 		} else {
 			aligns[i] = tw.AlignLeft
@@ -68,12 +67,29 @@ func (w *TWWriter) PreWrite(columns, types []string) error {
 	}
 	w.writer.Header(headerArgs...)
 
-	w.results = make([]string, len(columns))
+	w.results = make([]any, len(columns))
 
 	return nil
 }
 
-// WriteRow is Addition to array.
+// isNumericType reports whether a SQL/database column type represents a numeric value.
+func isNumericType(dbType string) bool {
+	t := strings.ToLower(strings.TrimSpace(dbType))
+	if idx := strings.IndexByte(t, '('); idx != -1 {
+		t = strings.TrimSpace(t[:idx])
+	}
+	switch t {
+	case "int", "integer", "tinyint", "smallint", "mediumint", "bigint",
+		"int2", "int4", "int8", "uint", "uint8", "uint16", "uint32", "uint64",
+		"float", "float4", "float8", "real", "double", "double precision",
+		"numeric", "decimal", "number", "smallserial", "serial", "bigserial":
+		return true
+	default:
+		return false
+	}
+}
+
+// WriteRow appends one row to the table.
 func (w *TWWriter) WriteRow(values []any, columns []string) error {
 	for i, col := range values {
 		str := ValString(col)
@@ -86,16 +102,10 @@ func (w *TWWriter) WriteRow(values []any, columns []string) error {
 		w.results[i] = str
 	}
 
-	rowArgs := make([]any, len(w.results))
-	for i, res := range w.results {
-		rowArgs[i] = res
-	}
-	_ = w.writer.Append(rowArgs...)
-	return nil
+	return w.writer.Append(w.results...)
 }
 
-// PostWrite is actual output.
+// PostWrite renders the table.
 func (w *TWWriter) PostWrite() error {
-	_ = w.writer.Render()
-	return nil
+	return w.writer.Render()
 }

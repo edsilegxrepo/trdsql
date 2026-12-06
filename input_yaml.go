@@ -45,19 +45,6 @@ func NewYAMLReader(reader io.Reader, opts *ReadOpts) (*YAMLReader, error) {
 	return r, nil
 }
 
-// jqParse parses a string and returns a *gojq.Query.
-func jqParse(q string) (*gojq.Query, error) {
-	if q == "" {
-		return nil, nil //nolint:nilnil
-	}
-	str := trimQuoteAll(q)
-	query, err := gojq.Parse(str)
-	if err != nil {
-		return nil, fmt.Errorf("%w gojq:(%s)", err, str)
-	}
-	return query, nil
-}
-
 // yamlParse parses YAML and stores it in preRead.
 func (r *YAMLReader) yamlParse(opts *ReadOpts) error {
 	r.limitRead = opts.InLimitRead
@@ -180,7 +167,7 @@ func (r *YAMLReader) topLevel(top any) (map[string]any, []string, error) {
 	}
 }
 
-// PreReadRow is returns only columns that store preRead rows.
+// PreReadRow returns only columns that store preread rows.
 // One YAML (not YAMLl) returns all rows with preRead.
 func (r *YAMLReader) PreReadRow() [][]any {
 	rows := make([][]any, len(r.preRead))
@@ -194,7 +181,7 @@ func (r *YAMLReader) PreReadRow() [][]any {
 	return rows
 }
 
-// ReadRow is read the rest of the row.
+// ReadRow reads the rest of the row.
 // Only YAMLl requires ReadRow in YAML.
 func (r *YAMLReader) ReadRow(row []any) ([]any, error) {
 	if r.limitRead {

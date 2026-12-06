@@ -2,24 +2,30 @@
 package trdsql
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"log"
+	"maps"
+	"strings"
 	"sync"
 )
 
 // extToFormat is a map of file extensions to formats.
 var extToFormat map[string]Format = map[string]Format{
-	"CSV":   CSV,
-	"LTSV":  LTSV,
-	"JSON":  JSON,
-	"JSONL": JSON,
-	"YAML":  YAML,
-	"YML":   YAML,
-	"TBLN":  TBLN,
-	"TSV":   TSV,
-	"PSV":   PSV,
-	"WIDTH": WIDTH,
-	"TEXT":  TEXT,
+	"CSV":    CSV,
+	"LTSV":   LTSV,
+	"JSON":   JSON,
+	"JSONL":  JSON,
+	"YAML":   YAML,
+	"YML":    YAML,
+	"TBLN":   TBLN,
+	"TSV":    TSV,
+	"PSV":    PSV,
+	"WIDTH":  WIDTH,
+	"TEXT":   TEXT,
+	"LOGFMT": LOGFMT,
 }
 
 // ReaderFunc is a function that creates a new Reader.
@@ -54,6 +60,9 @@ var readerFuncs = map[Format]ReaderFunc{
 	TEXT: func(reader io.Reader, opts *ReadOpts) (Reader, error) {
 		return NewTextReader(reader, opts)
 	},
+	LOGFMT: func(reader io.Reader, opts *ReadOpts) (Reader, error) {
+		return NewLogfmtReader(reader, opts)
+	},
 }
 
 var (
@@ -71,16 +80,15 @@ func RegisterReaderFunc(ext string, readerFunc ReaderFunc) {
 	extFormat++
 }
 
-// Reader is wrap the reader.
-// Reader reads from tabular files.
+// Reader wraps a tabular file reader.
 type Reader interface {
 	// Names returns column names.
 	Names() ([]string, error)
 	// Types returns column types.
 	Types() ([]string, error)
-	// PreReadRow is returns only columns that store preRead rows.
+	// PreReadRow returns pre-read rows.
 	PreReadRow() [][]any
-	// ReadRow is read the rest of the row.
+	// ReadRow reads the next row.
 	ReadRow(row []any) ([]any, error)
 }
 
@@ -96,21 +104,21 @@ type ReadOpts struct {
 	// InJQuery is a jq expression.
 	InJQuery string
 
-	// InFormat is read format.
+	// InFormat is the input format.
 	// The supported format is CSV/LTSV/JSON/TBLN.
 	InFormat   Format
 	realFormat Format
 
-	// InPreRead is number of rows to read ahead.
+	// InPreRead is the number of rows to read ahead.
 	// CSV/LTSV reads the specified number of rows to
 	// determine the number of columns.
 	InPreRead int
 
-	// InSkip is number of rows to skip.
+	// InSkip is the number of rows to skip.
 	// Skip reading specified number of lines.
 	InSkip int
 
-	// InLimitRead is limit read.
+	// InLimitRead limits reading to pre-read rows.
 	InLimitRead bool
 
 	// InHeader is true if there is a header.
@@ -119,15 +127,18 @@ type ReadOpts struct {
 	// InNeedNULL is true, replace InNULL with NULL.
 	InNeedNULL bool
 
-	// IsTemporary is a flag whether to make temporary table.
+	// IsTemporary indicates whether to create a temporary table.
 	// default is true.
 	IsTemporary bool
 
-	// InRowNumber is row number.
+	// InRowNumber indicates whether to add a row number column.
 	InRowNumber bool
+
+	// InTypes maps column names to explicit SQL column type overrides.
+	InTypes map[string]string
 }
 
-// NewReadOpts Returns ReadOpts.
+// NewReadOpts returns a ReadOpts.
 func NewReadOpts(options ...ReadOpt) *ReadOpts {
 	readOpts := &ReadOpts{
 		InFormat:    GUESS,
@@ -147,18 +158,17 @@ func NewReadOpts(options ...ReadOpt) *ReadOpts {
 	return readOpts
 }
 
-// ReadOpt returns a *ReadOpts structure.
-// Used when calling NewImporter.
+// ReadOpt is a functional option for ReadOpts.
 type ReadOpt func(*ReadOpts)
 
-// InFormat is read format.
+// InFormat sets the input format.
 func InFormat(f Format) ReadOpt {
 	return func(args *ReadOpts) {
 		args.InFormat = f
 	}
 }
 
-// InPreRead is number of lines to read ahead.
+// InPreRead sets the number of rows to read ahead.
 func InPreRead(p int) ReadOpt {
 	return func(args *ReadOpts) {
 		args.InPreRead = p
@@ -171,14 +181,14 @@ func InLimitRead(p bool) ReadOpt {
 	}
 }
 
-// InJQ is jq expression.
+// InJQ sets the jq expression.
 func InJQ(p string) ReadOpt {
 	return func(args *ReadOpts) {
 		args.InJQuery = p
 	}
 }
 
-// InSkip is number of lines to skip.
+// InSkip sets the number of rows to skip.
 func InSkip(s int) ReadOpt {
 	return func(args *ReadOpts) {
 		args.InSkip = s
@@ -199,21 +209,21 @@ func InHeader(h bool) ReadOpt {
 	}
 }
 
-// InNeedNULL sets a flag as to whether it should be replaced with NULL.
+// InNeedNULL sets whether InNULL values should be replaced with NULL.
 func InNeedNULL(n bool) ReadOpt {
 	return func(args *ReadOpts) {
 		args.InNeedNULL = n
 	}
 }
 
-// In NULL is a string to replace with NULL.
+// InNULL sets the input string to replace with NULL.
 func InNULL(s string) ReadOpt {
 	return func(args *ReadOpts) {
 		args.InNULL = s
 	}
 }
 
-// IsTemporary is a flag whether to make temporary table.
+// IsTemporary sets whether to create a temporary table.
 func IsTemporary(t bool) ReadOpt {
 	return func(args *ReadOpts) {
 		args.IsTemporary = t
@@ -226,8 +236,109 @@ func InRowNumber(t bool) ReadOpt {
 	}
 }
 
-// NewReader returns an Reader interface
+// InColumnTypes sets explicit SQL column type overrides keyed by column name.
+func InColumnTypes(types map[string]string) ReadOpt {
+	return func(args *ReadOpts) {
+		args.InTypes = maps.Clone(types)
+	}
+}
+
+var (
+	// ErrInvalidColumnType is returned when an explicit column type override is malformed or unsupported.
+	ErrInvalidColumnType = errors.New("invalid column type")
+
+	allowedColumnTypes = map[string]bool{
+		"int": true, "integer": true, "tinyint": true, "smallint": true, "mediumint": true, "bigint": true,
+		"int2": true, "int4": true, "int8": true,
+		"float": true, "float4": true, "float8": true, "real": true, "double": true,
+		"numeric": true, "decimal": true,
+		"text": true, "varchar": true, "char": true,
+		"bool": true, "boolean": true,
+		"date": true, "time": true, "timestamp": true, "timestamptz": true, "blob": true,
+	}
+)
+
+// ParseColumnTypes parses a comma-separated list of "column:type" specifications
+// and validates each type against an allowlist of safe SQL types.
+func ParseColumnTypes(spec string) (map[string]string, error) {
+	result := make(map[string]string)
+	if strings.TrimSpace(spec) == "" {
+		return result, nil
+	}
+	for entry := range strings.SplitSeq(spec, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		col, typ, ok := strings.Cut(entry, ":")
+		col = strings.TrimSpace(col)
+		typ = strings.ToLower(strings.TrimSpace(typ))
+		if !ok || col == "" || !allowedColumnTypes[typ] {
+			return nil, fmt.Errorf("%w: %q", ErrInvalidColumnType, entry)
+		}
+		result[col] = typ
+	}
+	return result, nil
+}
+
+func applyColumnTypes(names, types []string, overrides map[string]string) ([]string, error) {
+	if len(overrides) == 0 {
+		return types, nil
+	}
+	out := make([]string, len(types))
+	copy(out, types)
+	matched := make(map[string]bool, len(overrides))
+	for i, name := range names {
+		if i >= len(out) {
+			break
+		}
+		if typ, ok := overrides[name]; ok {
+			norm := strings.ToLower(strings.TrimSpace(typ))
+			if !allowedColumnTypes[norm] {
+				return nil, fmt.Errorf("%w: %q", ErrInvalidColumnType, typ)
+			}
+			out[i] = norm
+			matched[name] = true
+		}
+	}
+	for col := range overrides {
+		if !matched[col] {
+			debug.Printf("column type override %q did not match any column", col)
+		}
+	}
+	return out, nil
+}
+
+type errReader struct {
+	err error
+}
+
+func (e errReader) Read([]byte) (int, error) {
+	return 0, e.err
+}
+
+// stripUTF8BOM strips a leading UTF-8 Byte Order Mark (0xEF, 0xBB, 0xBF) if present.
+func stripUTF8BOM(r io.Reader) io.Reader {
+	var buf [3]byte //nolint:mnd
+	n, err := io.ReadAtLeast(r, buf[:], len(buf))
+	if n == len(buf) && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF {
+		return r
+	}
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		if n == 0 {
+			return errReader{err: err}
+		}
+		return io.MultiReader(bytes.NewReader(buf[:n]), errReader{err: err})
+	}
+	if n == 0 && err != nil {
+		return r
+	}
+	return io.MultiReader(bytes.NewReader(buf[:n]), r)
+}
+
+// NewReader returns a Reader interface
 // depending on the file to be imported.
+// Any leading UTF-8 BOM (0xEF, 0xBB, 0xBF) is stripped before reading.
 func NewReader(reader io.Reader, readOpts *ReadOpts) (Reader, error) {
 	if reader == nil {
 		return nil, ErrNoReader
@@ -237,7 +348,7 @@ func NewReader(reader io.Reader, readOpts *ReadOpts) (Reader, error) {
 		return nil, ErrUnknownFormat
 	}
 
-	return readerFunc(reader, readOpts)
+	return readerFunc(stripUTF8BOM(reader), readOpts)
 }
 
 func skipRead(r Reader, skipNum int) {

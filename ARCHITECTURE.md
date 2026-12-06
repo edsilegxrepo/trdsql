@@ -4,7 +4,7 @@
 
 ## 1. Application Overview and Objectives
 
-`trdsql` is a high-performance command-line interface (CLI) tool and Go library designed to treat structured text files (such as CSV, LTSV, JSON, YAML, and TBLN) as relational database tables. By dynamically parsing and importing these files into a virtualized relational database, `trdsql` permits the execution of complex SQL queries (including joins, aggregates, subqueries, and window functions) using standard SQL dialects (SQLite, PostgreSQL, or MySQL).
+`trdsql` is a high-performance command-line interface (CLI) tool and Go library designed to treat structured text files (such as CSV, LTSV, JSON, YAML, TBLN, and logfmt) as relational database tables. By dynamically parsing and importing these files into a virtualized relational database, `trdsql` permits the execution of complex SQL queries (including joins, aggregates, subqueries, and window functions) using standard SQL dialects (SQLite, PostgreSQL, or MySQL).
 
 ### Objectives
 * **Abstraction of File Parsers:** Provide a unified interface to read disparate tabular and hierarchical data formats.
@@ -129,7 +129,7 @@ The application relies on Go standard library packages and selected external mod
 * **[github.com/go-sql-driver/mysql](https://pkg.go.dev/github.com/go-sql-driver/mysql):** Pure Go driver for MySQL.
 
 ### Parsing and Utility Libraries
-* **[github.com/olekukonko/tablewriter](https://pkg.go.dev/github.com/olekukonko/tablewriter):** Renders output as markdown or ASCII tables. (Version `v1.1.4` is explicitly used for option-based initialization and auto-alignment).
+* **[github.com/olekukonko/tablewriter](https://pkg.go.dev/github.com/olekukonko/tablewriter):** Renders output as markdown or ASCII tables. (Version `v1.1.5` is explicitly used for option-based initialization and auto-alignment).
 * **[github.com/goccy/go-yaml](https://pkg.go.dev/github.com/goccy/go-yaml):** Used for parsing and generating YAML structures.
 * **[github.com/itchyny/gojq](https://pkg.go.dev/github.com/itchyny/gojq):** Implements JSON Query syntax to filter JSON input streams prior to database loading.
 * **[github.com/dsnet/compress](https://pkg.go.dev/github.com/dsnet/compress):** High-performance decompression utility for archive formats.
@@ -139,10 +139,10 @@ The application relies on Go standard library packages and selected external mod
 ## 5. Security Assessment
 
 ### Log Injection Protection
-To prevent log spoofing or injection vulnerabilities (flagged by `gosec`), all file system operations and error messages are sanitized to strip out control characters (specifically carriage returns and line feeds) before logging to stdout or stderr.
+To reduce log spoofing or injection risks when printing user-supplied file paths and config errors, CLI config and file-open diagnostics format untrusted strings with Go's `%q` verb (escaping control characters such as `\r` and `\n`) in [cmd/config.go](cmd/config.go), [cmd/cmd.go](cmd/cmd.go), and [importer.go](importer.go).
 
-### Directory Traversal Prevention
-Path strings supplied as CLI arguments or read from config files are forced through the [filepath.Clean](https://pkg.go.dev/path/filepath#Clean) helper. This mitigates risks associated with relative path injection (e.g. `../../etc/passwd`).
+### Path Normalization
+Path strings supplied via CLI flags or read from config defaults are passed through [filepath.Clean](https://pkg.go.dev/path/filepath#Clean) before opening, reading, or creating files. Because `trdsql` is a local CLI designed to open arbitrary user-specified files, `filepath.Clean` provides canonical path normalization rather than directory confinement (with an explicit `#nosec G304 G703` annotation in [cmd/config.go](cmd/config.go)).
 
 ### Environment Security & Privilege Model
 * **Unprivileged Context:** `trdsql` is designed to run in user-space under unprivileged contexts. It requires no elevated OS rights, root system directories, or administrative privileges.
@@ -258,25 +258,22 @@ go test -v ./...
 This section outlines the specific differences, design justifications, and security/performance enhancements implemented in this repository compared to the upstream `noborus/trdsql` release:
 
 ### 1. Modernized Table Rendering Architecture
-* **Divergence:** Upstream uses legacy method calls (`w.writer.SetHeader`, `w.writer.SetAutoWrapText`) built on `github.com/olekukonko/tablewriter` version `v0.0.5`. This repository integrates `v1.1.4` and configures tabular generation through immutable option slices during instantiation:
+* **Divergence:** Upstream uses legacy method calls (`w.writer.SetHeader`, `w.writer.SetAutoWrapText`) built on `github.com/olekukonko/tablewriter` version `v0.0.5`. This repository integrates `v1.1.5` and configures tabular generation through immutable option slices during instantiation:
   ```go
   w.writer = tablewriter.NewTable(w.writeOpts.OutStream, opts...)
   ```
 * **Justification:** Decouples layout configuration from object mutable states, leading to cleaner object scopes and fewer state corruption bugs.
-* **Improvements:** Auto-aligns numerical content to the right side of columns based on standard database types (`int`, `float`, `decimal`) dynamically parsed during the schema scan phase, improving console presentation.
+* **Improvements:** Auto-aligns numerical content to the right side of columns based on exact SQL numeric column types (`int`, `float`, `decimal`, etc.) parsed during the schema scan phase, improving console presentation without per-row slice allocations.
 
 ### 2. Log Injection and Output Sanitization (Security Hardening)
-* **Divergence:** The repository introduces logging filters that replace carriage returns (`\r`) and newline (`\n`) characters in raw strings and path values prior to outputting to standard streams:
-  ```go
-  safeErr := strings.ReplaceAll(err.Error(), "\n", "")
-  ```
-* **Justification:** Prevents unauthorized log manipulation (log forging/injection), ensuring log entries cannot mimic system messages or falsify execution records.
+* **Divergence:** The repository formats user-supplied paths and configuration errors with `%q` prior to logging to standard streams (e.g., `log.Printf("configOpen: %q", err.Error())`).
+* **Justification:** Escapes carriage returns (`\r`), newlines (`\n`), and control characters so log entries cannot mimic system messages or falsify execution records.
 * **Improvements:** Satisfies static application security tests (`gosec` compliance checks).
 
-### 3. Path Clean Verification (Security Hardening)
-* **Divergence:** File path arguments utilized in filesystem operations (such as opening configuration files or reading target query SQL paths) are wrapped inside `filepath.Clean`.
-* **Justification:** Mitigates Path Traversal vulnerabilities where relative operators (e.g. `../../`) could access folders outside of the workspace directory.
-* **Improvements:** Safe configuration file parsing and CLI flag security.
+### 3. Path Clean Normalization (Security Hardening)
+* **Divergence:** File path arguments utilized in filesystem operations (such as opening configuration files, creating `-out` files, or reading `-q` query SQL paths) are normalized with `filepath.Clean` and annotated where `gosec` flags user-supplied CLI paths.
+* **Justification:** Ensures canonical path formatting and documents intentional user-selected file access for static analysis (`gosec`).
+* **Improvements:** Clean configuration file parsing and CLI flag security auditing.
 
 ### 4. Strict Code Quality & Linters Compliance
 * **Divergence:** Extensive use of `//nolint:goconst`, `//nolint:mnd`, and `//nolint:gocyclo` declarations and blank identifier discards (`_, _ = fmt.Fprint`) across the package files.

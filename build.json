@@ -1,0 +1,23 @@
+{
+  "name": "trdsql",
+  "version": "1.2.3",
+  "release": "1",
+  "channel": "xg",
+  "entrypoint": "./cmd/trdsql",
+  "version_pkg": "github.com/noborus/trdsql.Version",
+  "build_pkg": "",
+  "summary": "CLI tool to execute SQL queries on CSV, LTSV, JSON, YAML and TBLN files",
+  "description": "CLI tool that can execute SQL queries on CSV, LTSV, JSON, YAML and TBLN files using an internal SQLite or external database.",
+  "maintainer": "Mis Center <support@criticalsys.net>",
+  "license": "MIT",
+  "url": "https://criticalsys.net",
+  "group": "Applications/Databases",
+  "section": "database",
+  "priority": "optional",
+  "install_path": "/usr/bin",
+  "cgo": false,
+  "history": [
+    "* Wed Oct 28 2026 Mis Center <support@criticalsys.net> - <version>-<release>",
+    "- Packaged to new code release"
+  ]
+}
