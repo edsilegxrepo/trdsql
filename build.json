@@ -1,7 +1,7 @@
 {
   "name": "trdsql",
   "version": "1.2.3",
-  "release": "1",
+  "release": "11",
   "channel": "xg",
   "entrypoint": "./cmd/trdsql",
   "version_pkg": "github.com/noborus/trdsql.Version",

@@ -176,7 +176,6 @@ func (r *YAMLReader) PreReadRow() [][]any {
 		for i := range r.names {
 			rows[n][i] = v[r.names[i]]
 		}
-
 	}
 	return rows
 }
